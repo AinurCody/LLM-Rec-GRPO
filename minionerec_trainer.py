@@ -344,7 +344,7 @@ class ReReTrainer(Trainer):
             return features
 
         # Training arguments
-        self.max_prompt_length = args.max_prompt_length
+        self.max_prompt_length = getattr(args, "max_prompt_length", None)  # trl 0.29.0 removed this field
         self.max_completion_length = args.max_completion_length  # = |o_i| in the GRPO paper
         print(f"max_completion_length: {self.max_completion_length}")
         self.num_generations = args.num_generations  # = G in the GRPO paper 
@@ -359,7 +359,8 @@ class ReReTrainer(Trainer):
         # "Could not estimate the number of tokens of the input, floating-point operations will not be computed." To
         # suppress this warning, we set the "estimate_tokens" key in the model's "warnings_issued" dictionary to True.
         # This acts as a flag to indicate that the warning has already been issued.
-        model.warnings_issued["estimate_tokens"] = True
+        if hasattr(model, "warnings_issued"):  # transformers 5.x removed this attribute
+            model.warnings_issued["estimate_tokens"] = True
 
         # Initialize the metrics
         self._metrics = defaultdict(list)   

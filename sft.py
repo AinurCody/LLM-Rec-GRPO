@@ -134,7 +134,7 @@ def train(
     if not train_from_scratch:
         model = AutoModelForCausalLM.from_pretrained(
             base_model,
-            torch_dtype=torch.bfloat16,
+            dtype=torch.bfloat16,
         )
     else:
         config = AutoConfig.from_pretrained(base_model)
@@ -146,6 +146,8 @@ def train(
     tokenizer.pad_token_id = tokenizer.eos_token_id
     tokenizer.padding_side = "left"
     
+    original_vocab_size = len(tokenizer)
+    new_tokens = []
     if sid_index_path and os.path.exists(sid_index_path):
         print(f"Loading index from {sid_index_path}")
         token_extender = TokenExtender(
@@ -248,8 +250,7 @@ def train(
             save_total_limit=1,
             load_best_model_at_end=True,
             ddp_find_unused_parameters=False if ddp else None,
-            group_by_length=group_by_length,
-            report_to=None,
+            report_to=[],
         ),
         data_collator=transformers.DataCollatorForSeq2Seq(
             tokenizer, pad_to_multiple_of=8, return_tensors="pt", padding=True

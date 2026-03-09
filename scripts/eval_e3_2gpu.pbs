@@ -1,0 +1,95 @@
+#!/bin/bash
+#PBS -P CFP03-CF-011
+#PBS -j oe
+#PBS -k oed
+#PBS -N eval_e3
+#PBS -q auto
+#PBS -l select=1:ngpus=2
+#PBS -l walltime=04:00:00
+
+cd $PBS_O_WORKDIR
+
+IMAGE="/app1/common/singularity-img/hopper/pytorch/pytorch_2.6.0_cuda_12.8.sif"
+module load singularity
+
+singularity exec -e "$IMAGE" bash << 'EOF' > stdout.$PBS_JOBID 2> stderr.$PBS_JOBID
+
+set -e
+
+# === Environment ===
+export HF_HOME=/scratch/e1538840/huggingface_cache
+export XDG_CACHE_HOME=/scratch/e1538840/huggingface_cache
+export TRANSFORMERS_CACHE=/scratch/e1538840/huggingface_cache/hub
+export WANDB_MODE=disabled
+
+source /scratch/e1538840/virtualenvs/minionerec/bin/activate
+cd /scratch/e1538840/MiniOneRec
+
+# === Diagnostics ===
+echo "Python: $(which python)"
+python -c "import transformers, fire; print(f'transformers={transformers.__version__}, fire OK')" || { echo 'FATAL: venv packages not found'; exit 1; }
+
+CATEGORY="Industrial_and_Scientific"
+EXP_NAME="./output/E3_rl"
+
+test_file=$(ls ./data/Amazon/test/${CATEGORY}*11.csv 2>/dev/null | head -1)
+info_file=$(ls ./data/Amazon/info/${CATEGORY}*.txt 2>/dev/null | head -1)
+
+echo "=== Evaluating E3: RL (2 GPU) ==="
+echo "Model: $EXP_NAME"
+echo "Test: $test_file"
+echo "Info: $info_file"
+echo "Start time: $(date)"
+
+exp_name_clean=$(basename "$EXP_NAME")
+temp_dir="./temp/${CATEGORY}-${exp_name_clean}"
+mkdir -p "$temp_dir"
+
+echo "Splitting test data..."
+python ./split.py --input_path "$test_file" --output_path "$temp_dir" --cuda_list "0,1"
+
+cudalist="0 1"
+echo "Starting parallel evaluation..."
+for i in ${cudalist}; do
+    if [[ -f "$temp_dir/${i}.csv" ]]; then
+        echo "GPU $i: evaluating..."
+        CUDA_VISIBLE_DEVICES=$i python -u ./evaluate.py \
+            --base_model "$EXP_NAME" \
+            --info_file "$info_file" \
+            --category "$CATEGORY" \
+            --test_data_path "$temp_dir/${i}.csv" \
+            --result_json_data "$temp_dir/${i}.json" \
+            --batch_size 8 \
+            --num_beams 50 \
+            --max_new_tokens 256 \
+            --temperature 1.0 \
+            --guidance_scale 1.0 \
+            --length_penalty 0.0 &
+    fi
+done
+echo "Waiting for all GPUs..."
+wait
+
+output_dir="./results/${exp_name_clean}"
+mkdir -p "$output_dir"
+
+actual_cuda_list=$(ls "$temp_dir"/*.json 2>/dev/null | sed 's/.*\///g' | sed 's/\.json//g' | tr '\n' ',' | sed 's/,$//')
+echo "Merging results from GPUs: $actual_cuda_list"
+
+python ./merge.py \
+    --input_path "$temp_dir" \
+    --output_path "$output_dir/final_result_${CATEGORY}.json" \
+    --cuda_list "$actual_cuda_list"
+
+echo "=== Calculating Metrics ==="
+python ./calc.py \
+    --path "$output_dir/final_result_${CATEGORY}.json" \
+    --item_path "$info_file"
+
+echo "=== E3 Evaluation Complete ==="
+echo "Results: $output_dir/final_result_${CATEGORY}.json"
+echo "End time: $(date)"
+
+EOF
+
+echo "PBS job finished. Check stdout.$PBS_JOBID and stderr.$PBS_JOBID"

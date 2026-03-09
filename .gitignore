@@ -1,0 +1,20 @@
+# Model checkpoints (too large for git)
+output/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# PBS job logs
+*.o[0-9]*
+stderr.*
+stdout.*
+
+# Wandb logs
+wandb/
+
+# Temp files
+temp/
+
+# OS files
+.DS_Store
