@@ -66,6 +66,7 @@ def train(
     item_meta_path: str = "",
     dapo: bool = False,
     gspo: bool = False,
+    resume_from_checkpoint: bool = False,
 ):
     torch.backends.cuda.enable_flash_sdp(False)  
     torch.backends.cuda.enable_mem_efficient_sdp(False)
@@ -304,7 +305,7 @@ def train(
         args=training_args,
     )
 
-    trainer.train()
+    trainer.train(resume_from_checkpoint=resume_from_checkpoint if resume_from_checkpoint else None)
 
     trainer.save_model(output_dir)
 
