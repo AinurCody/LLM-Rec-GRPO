@@ -2,21 +2,24 @@
 # import transformers
 # import torch
 import os
-import fire
 import math
 import json
-import pandas as pd
+import argparse
 import numpy as np
     
-from tqdm import tqdm
+try:
+    from tqdm import tqdm
+except ImportError:
+    def tqdm(x, **kwargs):
+        return x
 def gao(path, item_path):
     if type(path) != list:
         path = [path]
     if item_path.endswith(".txt"):
         item_path = item_path[:-4]
     CC=0
-        
-    
+
+
     f = open(f"{item_path}.txt", 'r')
     items = f.readlines()
     # item_names = [ _[:-len(_.split('\t')[-1])].strip() for _ in items]
@@ -26,10 +29,10 @@ def gao(path, item_path):
     for i in range(len(item_names)):
         if item_names[i] not in item_dict:
             item_dict[item_names[i]] = [item_ids[i]]
-        else:   
+        else:
             item_dict[item_names[i]].append(item_ids[i])
-    
-    
+
+    total_items = len(item_names)
 
     result_dict = dict()
     topk_list = [1, 3, 5, 10, 20, 50]
@@ -43,9 +46,9 @@ def gao(path, item_path):
         import json
         test_data = json.load(f)
         f.close()
-        
+
         text = [ [_.strip("\"\n").strip() for _ in sample["predict"]] for sample in test_data]
-        
+
         for index, sample in tqdm(enumerate(text)):
             if n_beam == -1:
                 n_beam = len(sample)
@@ -58,7 +61,7 @@ def gao(path, item_path):
                 target_item = test_data[index]['output'].strip(" \n\"")
             minID = 1000000
             for i in range(len(sample)):
-                
+
                 if sample[i] not in item_dict:
                     CC += 1
                     print(sample[i])
@@ -66,7 +69,7 @@ def gao(path, item_path):
                 if sample[i] == target_item:
                     minID = i
                     break
-            
+
             for index, topk in enumerate(topk_list):
                 if topk > n_beam:
                     continue
@@ -80,5 +83,30 @@ def gao(path, item_path):
         print(f"HR\t{ALLHR / len(text)}")
         print(CC)
 
+        # === Diagnostic metrics ===
+        print("\n--- Diagnostic Metrics ---")
+        for ki, topk in enumerate(valid_topk):
+            coverage_set = set()
+            unique_counts = []
+            prefix_counts = []
+            for sample in text:
+                top_preds = sample[:topk]
+                unique_counts.append(len(set(top_preds)))
+                coverage_set.update(top_preds)
+                # SID prefix diversity (first token <a_X>)
+                prefixes = set()
+                for pred in top_preds:
+                    if '<a_' in pred:
+                        prefixes.add(pred.split('>')[0] + '>')
+                prefix_counts.append(len(prefixes))
+            avg_unique = np.mean(unique_counts)
+            coverage = len(coverage_set) / total_items * 100
+            avg_prefix = np.mean(prefix_counts)
+            print(f"  @{topk}: Unique={avg_unique:.1f}/{topk}, Coverage={len(coverage_set)}/{total_items} ({coverage:.1f}%), AvgPrefixClusters={avg_prefix:.1f}")
+
 if __name__=='__main__':
-    fire.Fire(gao)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--path', type=str, required=True)
+    parser.add_argument('--item_path', type=str, required=True)
+    args = parser.parse_args()
+    gao(args.path, args.item_path)

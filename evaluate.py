@@ -35,6 +35,48 @@ def set_seed(seed):
     # torch.backends.cudnn.deterministic = True
     # torch.backends.cudnn.benchmark = False
     
+def diversity_rerank(candidates, topk=50):
+    """Rerank candidates to maximize prefix diversity while preserving ranking quality.
+
+    Greedy selection: pick the highest-ranked candidate, then iteratively pick
+    the next candidate that comes from an under-represented prefix cluster.
+    Candidates from new prefix clusters get a bonus; within same cluster, use original rank.
+    """
+    if len(candidates) <= topk:
+        return candidates
+
+    # Extract first-level prefix <a_X> for each candidate
+    def get_prefix(sid):
+        if '<a_' in sid:
+            return sid.split('>')[0] + '>'
+        return sid
+
+    selected = []
+    used_prefixes = {}
+    remaining = list(enumerate(candidates))  # (original_rank, sid)
+
+    while len(selected) < topk and remaining:
+        best_idx = None
+        best_score = float('-inf')
+
+        for i, (rank, sid) in enumerate(remaining):
+            prefix = get_prefix(sid)
+            prefix_count = used_prefixes.get(prefix, 0)
+            # Score: negative rank (higher rank = better) + bonus for new prefix
+            # New prefix gets large bonus; diminishing returns for repeated prefix
+            score = -rank + (10.0 / (1 + prefix_count))
+            if score > best_score:
+                best_score = score
+                best_idx = i
+
+        rank, sid = remaining.pop(best_idx)
+        selected.append(sid)
+        prefix = get_prefix(sid)
+        used_prefixes[prefix] = used_prefixes.get(prefix, 0) + 1
+
+    return selected
+
+
 def main(
     base_model: str = "",
     train_file: str = "",
@@ -48,6 +90,9 @@ def main(
     length_penalty: float=0.0,
     max_new_tokens: int = 256,
     num_beams: int = 50,
+    num_beam_groups: int = 1,
+    diversity_penalty: float = 0.0,
+    rerank_topk: int = 0,
 ):
     random.seed(seed)
     set_seed(seed)
@@ -164,10 +209,9 @@ def main(
         for  _ in encodings:
             L = len(_["input_ids"])
             padding_encodings["input_ids"].append([tokenizer.pad_token_id] * (maxLen - L) + _["input_ids"])
-            attention_mask.append([0] * (maxLen - L) + [1] * L) 
-        
-        # print(f"num_beams: {num_beams}")
-        generation_config = GenerationConfig(
+            attention_mask.append([0] * (maxLen - L) + [1] * L)
+
+        gen_kwargs = dict(
             num_beams=num_beams,
             length_penalty=length_penalty,
             num_return_sequences=num_beams,
@@ -176,13 +220,20 @@ def main(
             max_new_tokens = max_new_tokens,
             top_k=None,
             top_p=None,
-            **kwargs
         )
-        
+        if num_beam_groups > 1:
+            gen_kwargs["num_beam_groups"] = num_beam_groups
+            gen_kwargs["diversity_penalty"] = diversity_penalty
+        gen_kwargs.update(kwargs)
+        generation_config = GenerationConfig(**gen_kwargs)
+
+        # For diverse beam search, LogitsProcessor sees beams_per_group
+        beams_for_processor = num_beams // num_beam_groups if num_beam_groups > 1 else num_beams
+
         with torch.no_grad():
             clp = ConstrainedLogitsProcessor(
                 prefix_allowed_tokens_fn=prefix_allowed_tokens_fn,
-                num_beams=num_beams,
+                num_beams=beams_for_processor,
                 base_model=base_model,
                 eos_token_id=model.config.eos_token_id
             )
@@ -196,15 +247,15 @@ def main(
                 output_scores=True,
                 logits_processor=logits_processor,
             )
-       
+
         batched_completions = generation_output.sequences[:, maxLen:]
-       
-        
+
+
         if base_model.lower().find("llama") > -1:
             output = tokenizer.batch_decode(batched_completions, skip_special_tokens=True, clean_up_tokenization_spaces=False)
         else:
             output = tokenizer.batch_decode(batched_completions, skip_special_tokens=True)
-            
+
         output = [_.split("Response:\n")[-1].strip() for _ in output]
         real_outputs = [output[i * num_beams: (i + 1) * num_beams] for i in range(len(output) // num_beams)]
         return real_outputs
@@ -226,17 +277,42 @@ def main(
         outputs = outputs + output
        
     for i, test in enumerate(test_data):
-        test["predict"] = outputs[i]
-  
+        if rerank_topk > 0 and len(outputs[i]) > rerank_topk:
+            test["predict"] = diversity_rerank(outputs[i], topk=rerank_topk)
+        else:
+            test["predict"] = outputs[i]
+
 
     for i in range(len(test_data)):
         if 'dedup' in test_data[i]:
-            test_data[i].pop('dedup')  
+            test_data[i].pop('dedup')
     with open(result_json_data, 'w') as f:
         json.dump(test_data, f, indent=4)
 
 if __name__ == '__main__':
-    fire.Fire(main)
+    try:
+        import fire
+        fire.Fire(main)
+    except ImportError:
+        import argparse
+        parser = argparse.ArgumentParser()
+        parser.add_argument('--base_model', type=str, required=True)
+        parser.add_argument('--train_file', type=str, default='')
+        parser.add_argument('--info_file', type=str, required=True)
+        parser.add_argument('--category', type=str, required=True)
+        parser.add_argument('--test_data_path', type=str, required=True)
+        parser.add_argument('--result_json_data', type=str, required=True)
+        parser.add_argument('--batch_size', type=int, default=4)
+        parser.add_argument('--K', type=int, default=0)
+        parser.add_argument('--seed', type=int, default=42)
+        parser.add_argument('--length_penalty', type=float, default=0.0)
+        parser.add_argument('--max_new_tokens', type=int, default=256)
+        parser.add_argument('--num_beams', type=int, default=50)
+        parser.add_argument('--num_beam_groups', type=int, default=1)
+        parser.add_argument('--diversity_penalty', type=float, default=0.0)
+        parser.add_argument('--rerank_topk', type=int, default=0)
+        args = parser.parse_args()
+        main(**vars(args))
 
 
 
